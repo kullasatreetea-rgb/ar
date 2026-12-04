@@ -17,7 +17,13 @@
     canvas#office-canvas{display:block;width:100%;height:100%;cursor:grab;touch-action:none}
     canvas#office-canvas:active{cursor:grabbing}
     .hidden{display:none!important}
-    #zoombar{position:fixed;right:12px;bottom:12px;z-index:30;display:flex;align-items:center;gap:4px;padding:6px 8px;border-radius:16px;font-size:12px}
+    #zoombar{position:fixed;right:12px;bottom:12px;z-index:30;display:flex;flex-direction:column;gap:4px;padding:5px;border-radius:14px;background:rgba(255,255,255,.55);opacity:.6;transition:opacity .2s,bottom .2s;user-select:none;-webkit-user-select:none}
+    #zoombar:hover,#zoombar:focus-within,#zoombar:active{opacity:1}
+    @media(hover:none){#zoombar{opacity:.85}}
+    #zoombar .zb{width:32px;height:32px;padding:0;display:flex;align-items:center;justify-content:center;border-radius:10px;border:1.5px solid #c9bdf3;background:rgba(238,240,255,.85);color:#3d3a8c;font:700 18px/1 'IBM Plex Sans Thai',sans-serif;cursor:pointer;touch-action:manipulation;-webkit-tap-highlight-color:transparent}
+    #zoombar .zb:hover{background:#dfe3ff;border-color:#8b7ad8}
+    #zoombar .zb:active{background:#cfd5ff}
+    #zoombar .zb svg{width:16px;height:16px;pointer-events:none}
     #hint{position:fixed;left:12px;bottom:12px;z-index:30;padding:5px 12px;border-radius:999px;font-size:11px;font-weight:600;pointer-events:none}
     @media(max-width:768px){#hint{display:none}.lbl{display:none}}
     #canvas-wrapper{position:fixed;inset:0;overflow:hidden}
@@ -137,6 +143,13 @@
       <button id="mode-evening" onclick="setTimeMode('evening')" class="hud-btn" title="เย็น/ค่ำ">🌙</button>
     </div>
   </nav>
+
+  <!-- Zoom controls (bottom-right, translucent): + zoom in / - zoom out / reset = fit to screen -->
+  <div id="zoombar" class="glass" role="group" aria-label="ควบคุมการซูมแผนที่">
+    <button class="zb" type="button" onclick="zoomBy(ZOOM_STEP)" title="ซูมเข้า" aria-label="ซูมเข้า">+</button>
+    <button class="zb" type="button" onclick="zoomBy(1 / ZOOM_STEP)" title="ซูมออก" aria-label="ซูมออก">&minus;</button>
+    <button class="zb" type="button" onclick="resetView()" title="รีเซ็ตให้พอดีหน้าจอ" aria-label="รีเซ็ตให้พอดีหน้าจอ"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M2 6V2h4M14 6V2h-4M2 10v4h4M14 10v4h-4"/></svg></button>
+  </div>
 
   <!-- Bottom dock: bulletin board button + room cards -->
   <div id="bottom-dock">
@@ -752,7 +765,7 @@
     let frameCount = 0;
 
     // Camera Zoom & Pan State
-    let camZoom = 1.0;
+    let camZoom = 1.0;                                       // absolute world->screen scale (1 = 1 world px per CSS px)
     let isDragging = false;
     let dragMoved = false;
     let dragStartX = 0;
@@ -768,17 +781,31 @@
     // SCENE = the office in world units (used to frame the building). 64px is kept free at the top for the HUD.
     const SCENE = { x: 300, y: 200, w: 2400, h: 1700 }, TOP_PAD = 64, BOTTOM_PAD = 124, FIT_MARGIN = 0.96;
     const CAM_LERP = 0.08;                                   // smooth camera follow: 8% of the remaining distance per frame (60fps)
-    let camCX = WORLD.w / 2, camCY = 1000, camDPR = 2, pointers = new Map(), pinchDist = 0;   // start: office centred on screen
+    let camCX = WORLD.w / 2, camCY = WORLD.h / 2, camDPR = 2, pointers = new Map(), pinchDist = 0;   // start: whole map centred on screen
+    const ZOOM_MIN = 0.35, ZOOM_MAX = 1.8, ZOOM_STEP = 1.25;   // zoom limits + step of the +/- buttons
+    let userZoomed = false;                                  // true once the person zooms by hand: window resize then keeps their zoom instead of re-fitting
     let camFollow = false, camLast = 0;                      // camFollow: camera is gliding after the walking character
-    function viewSize() { const h = Math.max(120, window.innerHeight - TOP_PAD - BOTTOM_PAD); return { w: window.innerWidth, h, cx: window.innerWidth / 2, cy: TOP_PAD + h / 2 }; }
-    function fitScale() { const v = viewSize(); return Math.min(v.w / SCENE.w, v.h / SCENE.h) * FIT_MARGIN; }
-    function minZoom() { const v = viewSize(); return Math.max(v.w / WORLD.w, v.h / WORLD.h) / fitScale(); }   // lowest zoom = map edge-to-edge (no empty margin around the picture)   // lowest zoom = whole map visible
-    function camScale() { return fitScale() * camZoom; }
-    function fillZoom() { const v = viewSize(); return Math.max(v.w / SCENE.w, v.h / SCENE.h) / fitScale(); }
+    function viewSize() { const w = window.innerWidth, h = window.innerHeight; return { w, h, cx: w / 2, cy: h / 2 }; }   // the whole browser window
+    function fitZoom() { const v = viewSize(); return Math.min(v.w / WORLD.w, v.h / WORLD.h); }   // Auto-Fit: whole 3000x2200 map visible, no overflow
+    function minZoom() { return Math.min(ZOOM_MIN, fitZoom()); }   // 0.35, or lower only on tiny screens where "fit" itself is below 0.35
+    function maxZoom() { return Math.max(ZOOM_MAX, fitZoom()); }
+    function camScale() { return camZoom; }
     function resizeHighDPICanvas() {
       camDPR = Math.min(2.5, Math.max(1, window.devicePixelRatio || 1));
       canvas.width = Math.round(window.innerWidth * camDPR); canvas.height = Math.round(window.innerHeight * camDPR);
-      camZoom = Math.max(minZoom(), camZoom); clampPan(); updateZoomLabel();
+      if (!userZoomed) fitView();                                           // open / resize window: fit the whole map to the screen
+      else { camZoom = Math.max(minZoom(), Math.min(maxZoom(), camZoom)); clampPan(); updateZoomLabel(); }
+      placeZoombar();
+    }
+    // keep the zoom buttons in the bottom-right corner; lift them above the bottom dock only when the dock would run underneath them
+    let zoombarWatch = false;
+    function placeZoombar() {
+      const z = document.getElementById('zoombar'), d = document.getElementById('bottom-dock'); if (!z || !d) return;
+      if (!zoombarWatch && window.ResizeObserver) { zoombarWatch = true; new ResizeObserver(placeZoombar).observe(d); }
+      const rc = document.getElementById('room-cards'), da = document.getElementById('dock-actions');
+      const dockW = Math.min(Math.max(rc ? rc.scrollWidth : 0, da ? da.scrollWidth : 0), window.innerWidth - 16);
+      const clash = window.innerWidth / 2 + dockW / 2 > window.innerWidth - 12 - z.offsetWidth - 8;
+      z.style.bottom = clash ? (d.offsetHeight + 16) + 'px' : '12px';
     }
     // keep the camera centre inside rectangle R (centres on R when the view is larger than R)
     function clampTo(x, y, R) {
@@ -796,16 +823,16 @@
       if (!(PLAYER.path && PLAYER.path.length) && Math.hypot(g.x - camCX, g.y - camCY) < 0.4) camFollow = false;   // arrived and settled
     }
     function updateZoomLabel() { const el = document.getElementById('zoom-percent-label'); if (el) el.textContent = `${Math.round(camZoom * 100)}%`; }
-    function setZoom(z, sx, sy) {
+    function setZoom(z, sx, sy) {                      // zoom around screen point (sx, sy); defaults to the screen centre
       const v = viewSize(); sx = sx ?? v.cx; sy = sy ?? v.cy;
       const before = screenToWorld(sx, sy);
-      camZoom = Math.max(minZoom(), Math.min(4.5, +z.toFixed(3)));
+      camZoom = Math.max(minZoom(), Math.min(maxZoom(), +z.toFixed(4)));
       const s = camScale(); camCX = before.wx - (sx - v.cx) / s; camCY = before.wy - (sy - v.cy) / s;
-      clampPan(); updateZoomLabel();
+      userZoomed = true; clampPan(); updateZoomLabel();
     }
-    function adjustZoom(delta) { setZoom(camZoom + delta); }
-    function fillView() { setZoom(fillZoom()); }
-    function resetView() { camZoom = Math.max(1, minZoom()); camFollow = false; camCX = WORLD.w / 2; camCY = 1000; clampPan(); updateZoomLabel(); }
+    function zoomBy(factor, sx, sy) { camFollow = false; setZoom(camZoom * factor, sx, sy); }
+    function fitView() { camZoom = fitZoom(); camFollow = false; camCX = WORLD.w / 2; camCY = WORLD.h / 2; clampPan(); updateZoomLabel(); }
+    function resetView() { userZoomed = false; fitView(); }   // reset button = back to fit-to-screen
     function openPopup(id) { document.getElementById(id).classList.remove('hidden'); }
     function closePopup(id) { document.getElementById(id).classList.add('hidden'); }
     document.addEventListener('keydown', e => { if (e.key === 'Escape') { if (!document.getElementById('confirm-popup').classList.contains('hidden')) { resolveConfirm(false); return; } if (!document.getElementById('pdf-popup').classList.contains('hidden')) { closePdfViewer(); return; } ['round-popup', 'bulletin-popup'].forEach(closePopup); document.getElementById('search-results').classList.add('hidden'); } });
@@ -1897,8 +1924,10 @@
     canvas.addEventListener('pointercancel', endPointer);
     canvas.addEventListener('pointerleave', () => { hoveredEntity = null; tooltip.classList.add('hidden'); });
     canvas.addEventListener('wheel', (e) => {
-      e.preventDefault();
-      setZoom(camZoom * (e.deltaY < 0 ? 1.15 : 1 / 1.15), e.clientX, e.clientY);
+      e.preventDefault(); camFollow = false;
+      const unit = e.deltaMode === 1 ? 33 : (e.deltaMode === 2 ? 400 : 1);                   // lines / pages -> pixels
+      const dy = Math.max(-120, Math.min(120, e.deltaY * unit));                              // one wheel notch ~ x1.16, trackpads stay smooth
+      setZoom(camZoom * Math.exp(-dy * 0.0012), e.clientX, e.clientY);
     }, { passive: false });
 
     // ==================== 6. ALL-CHARACTERS CUSTOMIZER MODAL ====================
