@@ -209,7 +209,7 @@
               <select id="bl-f-status"><option value="">ปกติ</option><option value="urgent">🔴 ด่วน</option><option value="latest">🟢 อัปเดตล่าสุด</option></select></div>
           </div>
           <div style="margin-bottom:8px"><label for="bl-f-summary">สรุปใจความ</label><textarea id="bl-f-summary" rows="3" maxlength="2000" placeholder="สรุปสาระสำคัญของประกาศ..."></textarea></div>
-          <div style="margin-bottom:8px"><label for="bl-f-file">ไฟล์ PDF (ไม่เกิน 25 MB)</label><input id="bl-f-file" type="file" accept=".pdf,application/pdf"></div>
+          <div style="margin-bottom:8px"><label for="bl-f-file">ลิงก์ไฟล์ PDF (Google Drive)</label><input id="bl-f-file" type="url" placeholder="วางลิงก์ Google Drive เช่น https://drive.google.com/file/d/..."></div>
           <div id="bl-progress" class="bl-progress"><div id="bl-progress-bar"></div></div>
           <div id="bl-progress-text" style="font-size:11px;color:#7c78c4;margin-top:3px;display:none"></div>
           <div style="display:flex;gap:6px;justify-content:flex-end;margin-top:10px">
@@ -1597,8 +1597,11 @@
           ${it.docNo ? `<div style="font-size:11px;color:#6b66b8;margin-top:2px">เลขที่หนังสือ: ${escHtml(it.docNo)}</div>` : ''}
           ${it.summary ? `<div style="font-size:12px;margin-top:4px;white-space:pre-wrap;color:#2e2a5e">${escHtml(it.summary)}</div>` : ''}
           <div style="font-size:10px;color:#7c78c4;margin-top:4px">${fmtThaiDate(it.date)}</div>
-          ${pdfBtn}
-        </div>`;
+          <div style="display:flex;gap:8px;align-items:center;margin-top:6px;flex-wrap:wrap">
+  ${pdfBtn}
+  <button type="button" onclick="deleteAnnouncement('${it.id}')" style="background:#fee2e2;color:#b91c1c;border:1px solid #fca5a5;border-radius:6px;padding:4px 10px;font-size:11px;cursor:pointer;">ลบประกาศ</button>
+</div>
+</div>`;
       }).join('') : `<div style="text-align:center;padding:28px 8px;color:#7c78c4;font-size:13px">${q ? '🔍 ไม่พบประกาศที่ตรงกับคำค้นหา' : '📭 ยังไม่มีประกาศในหมวดนี้'}</div>`;
       const foot = document.getElementById('bulletin-footer');
       if (foot) foot.textContent = fsDb ? (isFirebaseConnected ? '☁️ ซิงก์เรียลไทม์จาก Cloud Firestore' : '⏳ กำลังเชื่อมต่อ Cloud Firestore...') : '⚠️ ยังไม่ได้ตั้งค่า Firebase — ยังเพิ่ม/อ่านประกาศไม่ได้ (กดปุ่ม ☁️ เพื่อวาง firebaseConfig)';
@@ -1606,60 +1609,57 @@
     function setBulletinItems(items) { BULLETIN_ITEMS = Array.isArray(items) ? items : []; renderBulletin(); }
     function openBulletin() { renderBulletin(); openPopup('bulletin-popup'); }
 
-    async function submitAnnouncement() {
-      if (!fsDb || !fsStorage) { showToast('ยังไม่ได้ตั้งค่า Firebase กรุณาวาง firebaseConfig ก่อนจ้า'); return; }
-      const title = document.getElementById('bl-f-title').value.trim();
-      if (!title) { showToast('กรุณากรอกหัวข้อประกาศก่อนบันทึกจ้า'); return; }
-      const fileInput = document.getElementById('bl-f-file');
-      const file = fileInput.files && fileInput.files[0];
-      if (file) {
-        const isPdf = file.type === 'application/pdf' || /\.pdf$/i.test(file.name);
-        if (!isPdf) { showToast('รองรับเฉพาะไฟล์ .pdf เท่านั้นจ้า'); return; }
-        if (file.size > 25 * 1024 * 1024) { showToast('ไฟล์ใหญ่เกิน 25 MB กรุณาลดขนาดก่อนอัปโหลด'); return; }
-      }
-      const btn = document.getElementById('bl-submit');
-      const prog = document.getElementById('bl-progress'), bar = document.getElementById('bl-progress-bar'), ptxt = document.getElementById('bl-progress-text');
-      btn.disabled = true; btn.textContent = 'กำลังบันทึก...';
-      let uploadedRef = null;
-      try {
-        let fileUrl = '', filePath = '', fileName = '';
-        if (file) {
-          filePath = 'announcements/' + Date.now() + '_' + Math.random().toString(36).slice(2, 8) + '.pdf';
-          fileName = file.name;
-          uploadedRef = fsStorage.ref(filePath);
-          prog.style.display = 'block'; ptxt.style.display = 'block'; bar.style.width = '0%';
-          await new Promise((resolve, reject) => {
-            const task = uploadedRef.put(file, { contentType: 'application/pdf' });
-            task.on('state_changed', snap => {
-              const pct = snap.totalBytes ? Math.round(snap.bytesTransferred / snap.totalBytes * 100) : 0;
-              bar.style.width = pct + '%'; ptxt.textContent = 'กำลังอัปโหลด PDF ' + pct + '%';
-            }, reject, resolve);
-          });
-          fileUrl = await uploadedRef.getDownloadURL();
-        }
-        await fsDb.collection('announcements').add({
-          title,
-          docNo: document.getElementById('bl-f-docno').value.trim(),
-          date: document.getElementById('bl-f-date').value || '',
-          status: document.getElementById('bl-f-status').value || '',
-          category: document.getElementById('bl-f-cat').value || 'treasury',
-          summary: document.getElementById('bl-f-summary').value.trim(),
-          fileUrl, filePath, fileName,
-          createdAt: firebase.firestore.FieldValue.serverTimestamp()
-        });
-        ['bl-f-title', 'bl-f-docno', 'bl-f-date', 'bl-f-summary', 'bl-f-file'].forEach(id => { document.getElementById(id).value = ''; });
-        document.getElementById('bl-f-status').value = '';
-        toggleBulletinForm(false);
-        showToast('บันทึกประกาศเรียบร้อยแล้วจ้า 📌');
-      } catch (err) {
-        console.warn('announcement save failed', err);
-        if (uploadedRef) { try { await uploadedRef.delete(); } catch (_) {} }
-        showToast(err && err.code === 'storage/unauthorized' ? 'อัปโหลดไม่ได้: Storage Rules ไม่อนุญาต' : err && err.code === 'permission-denied' ? 'บันทึกไม่ได้: Firestore Rules ไม่อนุญาต' : 'บันทึกประกาศไม่สำเร็จ กรุณาลองใหม่');
-      } finally {
-        btn.disabled = false; btn.textContent = 'บันทึกประกาศ';
-        prog.style.display = 'none'; ptxt.style.display = 'none';
-      }
-    }
+  async function submitAnnouncement() {
+  if (!fsDb) { showToast('ยังไม่ได้ตั้งค่า Firebase กรุณาวาง firebaseConfig ก่อนจ้า'); return; }
+  const title = document.getElementById('bl-f-title').value.trim();
+  if (!title) { showToast('กรุณากรอกหัวข้อประกาศก่อนบันทึกจ้า'); return; }
+
+  const fileUrl = document.getElementById('bl-f-file').value.trim();
+  if (fileUrl && !/^https?:\/\//i.test(fileUrl)) {
+    showToast('กรุณาวางลิงก์ที่ขึ้นต้นด้วย https:// จ้า');
+    return;
+  }
+
+  const btn = document.getElementById('bl-submit');
+  btn.disabled = true; btn.textContent = 'กำลังบันทึก...';
+  try {
+    await fsDb.collection('announcements').add({
+      title,
+      docNo: document.getElementById('bl-f-docno').value.trim(),
+      date: document.getElementById('bl-f-date').value || '',
+      status: document.getElementById('bl-f-status').value || '',
+      category: document.getElementById('bl-f-cat').value || 'treasury',
+      summary: document.getElementById('bl-f-summary').value.trim(),
+      fileUrl,
+      filePath: '',
+      fileName: fileUrl ? 'เปิดไฟล์ PDF (Google Drive)' : '',
+      createdAt: firebase.firestore.FieldValue.serverTimestamp()
+    });
+    ['bl-f-title', 'bl-f-docno', 'bl-f-date', 'bl-f-summary', 'bl-f-file'].forEach(id => {
+      document.getElementById(id).value = '';
+    });
+    document.getElementById('bl-f-status').value = '';
+    toggleBulletinForm(false);
+    showToast('บันทึกประกาศเรียบร้อยแล้วจ้า ');
+  } catch (err) {
+    console.warn('announcement save failed', err);
+    showToast(err && err.code === 'permission-denied' ? 'บันทึกไม่ได้: Firestore Rules ไม่อนุญาต' : 'บันทึกประกาศไม่สำเร็จ กรุณาลองใหม่');
+  } finally {
+    btn.disabled = false; btn.textContent = 'บันทึกประกาศ';
+  }
+}
+
+async function deleteAnnouncement(id) {
+  if (!fsDb) { showToast('ยังไม่ได้ตั้งค่า Firebase จ้า'); return; }
+  if (!confirm('ต้องการลบประกาศนี้ใช่หรือไม่?')) return;
+  try {
+    await fsDb.collection('announcements').doc(id).delete();
+    showToast('ลบประกาศเรียบร้อยแล้วจ้า');
+  } catch (err) {
+    console.warn('announcement delete failed', err);
+    showToast(err && err.code === 'permission-denied' ? 'ลบไม่ได้: Firestore Rules ไม่อนุญาต' : 'ลบประกาศไม่สำเร็จ กรุณาลองใหม่');
+  }
+}
 
     function openPdfViewer(id) {
       const it = BULLETIN_ITEMS.find(x => x.id === id); if (!it || !it.fileUrl) return;
